@@ -516,6 +516,82 @@ public class SchemaBuilderTests
     }
 
     [Fact]
+    public void describes_a_registered_scalar()
+    {
+        var schema = Schema.For("""
+            "How this endpoint means it."
+            scalar CustomScalar
+
+            type Query {
+              search: CustomScalar
+            }
+            """);
+        schema.RegisterType(new CustomScalarType());
+        schema.Initialize();
+
+        schema.AllTypes["CustomScalar"]!.Description.ShouldBe("How this endpoint means it.");
+    }
+
+    [Fact]
+    public void describes_a_built_in_scalar()
+    {
+        var schema = Schema.For("""
+            "Only the date part, no time."
+            scalar DateTime
+
+            type Query {
+              when: DateTime
+            }
+            """);
+        schema.Initialize();
+
+        schema.AllTypes["DateTime"]!.Description.ShouldBe("Only the date part, no time.");
+    }
+
+    /// <summary>
+    /// Describing a built-in in one schema must not reach any other schema. The built-ins used to
+    /// be process-wide singletons, which is what made this unsafe to do at all.
+    /// </summary>
+    [Fact]
+    public void describing_a_built_in_scalar_does_not_leak_between_schemas()
+    {
+        var described = Schema.For("""
+            "Only this schema's wording."
+            scalar DateTime
+
+            type Query { when: DateTime }
+            """);
+        described.Initialize();
+
+        var plain = Schema.For("type Query { when: DateTime }");
+        plain.Initialize();
+
+        described.AllTypes["DateTime"]!.Description.ShouldBe("Only this schema's wording.");
+        plain.AllTypes["DateTime"]!.Description.ShouldNotBe("Only this schema's wording.");
+    }
+
+    /// <summary>
+    /// A declaration with no description leaves the built-in's own wording alone — unlike the other
+    /// type kinds, the type here was not built from the declaration.
+    /// </summary>
+    [Fact]
+    public void an_undescribed_scalar_declaration_keeps_the_built_in_description()
+    {
+        var declared = Schema.For("""
+            scalar DateTime
+
+            type Query { when: DateTime }
+            """);
+        declared.Initialize();
+
+        var undeclared = Schema.For("type Query { when: DateTime }");
+        undeclared.Initialize();
+
+        declared.AllTypes["DateTime"]!.Description.ShouldBe(undeclared.AllTypes["DateTime"]!.Description);
+        declared.AllTypes["DateTime"]!.Description.ShouldNotBeNullOrEmpty();
+    }
+
+    [Fact]
     public void references_other_types()
     {
         const string definitions = """

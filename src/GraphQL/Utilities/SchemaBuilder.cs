@@ -17,6 +17,13 @@ public class SchemaBuilder
 #pragma warning restore CS1591 // Missing XML comment for publicly visible type or member
     private GraphQLSchemaDefinition? _schemaDef;
 
+    // A scalar definition cannot become a graph type the way the other kinds do: SDL says nothing
+    // about how to serialize or parse a value, so the type itself has to come from somewhere else —
+    // a built-in of the same name, or a RegisterType call the caller makes after Schema.For returns.
+    // Neither is available while the document is being walked, so the definitions are kept here and
+    // applied by a visitor once initialization has resolved every type.
+    private Dictionary<string, GraphQLScalarTypeDefinition>? _scalarDefs;
+
     private IgnoreOptions CreateIgnoreOptions()
     {
         var options = IgnoreOptions.None;
@@ -168,6 +175,10 @@ Schema contains a redefinition of these types: {string.Join(", ", duplicates.Sel
                 var directive = ToDirective(directiveDef);
                 directives.Add(directive);
             }
+            else if (def is GraphQLScalarTypeDefinition scalarDef)
+            {
+                (_scalarDefs ??= [])[scalarDef.Name.StringValue] = scalarDef;
+            }
         }
 
         if (_schemaDef != null)
@@ -211,6 +222,9 @@ Schema contains a redefinition of these types: {string.Join(", ", duplicates.Sel
         foreach (var directive in directives)
             schema.Directives.Register(directive);
 
+        if (_scalarDefs != null)
+            schema.RegisterVisitor(new ScalarDefinitionVisitor(_scalarDefs, this));
+
         Debug.Assert(schema.Initialized == false);
         return schema;
     }
@@ -220,6 +234,39 @@ Schema contains a redefinition of these types: {string.Join(", ", duplicates.Sel
     /// </summary>
     protected virtual void PreConfigure(Schema schema)
     {
+    }
+
+    /// <summary>
+    /// Carries what a <c>scalar</c> declaration says about a type onto the type the schema ended up
+    /// with for that name — a built-in, or one the caller registered. Runs after initialization has
+    /// resolved every reference, which is the first point at which that type exists.
+    /// </summary>
+    private sealed class ScalarDefinitionVisitor(
+        Dictionary<string, GraphQLScalarTypeDefinition> definitions,
+        SchemaBuilder builder) :
+        BaseSchemaNodeVisitor
+    {
+        public override void VisitScalar(ScalarGraphType type, ISchema schema)
+        {
+            if (!definitions.TryGetValue(type.Name, out var definition))
+            {
+                return;
+            }
+
+            type.SetAstType(definition);
+
+            // Only when the document actually says something. Unlike the other kinds, this type was
+            // not built from the definition — a built-in arrives carrying its own description, and
+            // overwriting that with null would lose it.
+            var description = builder.Types.For(type.Name).Description
+                ?? definition.Description?.Value.ToString()
+                ?? definition.MergeComments();
+
+            if (description != null)
+            {
+                type.Description = description;
+            }
+        }
     }
 
     /// <summary>
